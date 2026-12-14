@@ -17,6 +17,14 @@ CONFIG_BRCMFMAC=m
 CONFIG_BRCMFMAC_PCIE=y
 CONFIG_BT_HCIBCM4377=m
 
+# Boot-critical filesystem/verity options must be built in; the remaster cannot
+# modify the ISO ramdisk to load them.
+CONFIG_EROFS_FS=y
+CONFIG_EXT4_FS=y
+CONFIG_OVERLAY_FS=y
+CONFIG_SQUASHFS=y
+CONFIG_DM_VERITY=y
+
 CONFIG_IKCONFIG=y
 CONFIG_IKCONFIG_PROC=y
 
