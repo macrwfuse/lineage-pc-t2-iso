@@ -153,7 +153,7 @@ jobs:
           KERNEL_SRC: ${{ env.KERNEL_SRC }}
         run: |
           set -e
-          "$GITHUB_WORKSPACE/scripts/apply-t2-patches.sh"
+          bash "$GITHUB_WORKSPACE/scripts/apply-t2-patches.sh"
 
       - name: Prepare config and signing key
         run: |
@@ -187,7 +187,7 @@ jobs:
           PY
           fi
           make -C "$KERNEL_SRC" O="$KERNEL_OUT" LLVM=1 PATH="$KERNEL_CLANG:$PATH" olddefconfig >/dev/null
-          "$GITHUB_WORKSPACE/scripts/verify-kernel-config.sh" "$KERNEL_OUT/.config"
+          bash "$GITHUB_WORKSPACE/scripts/verify-kernel-config.sh" "$KERNEL_OUT/.config"
 
           install -d -m 700 "$PC_SECUREBOOT_KEYS"
           if [[ -n ${SB_PRIVATE_KEY:-} && -n ${SB_CERT:-} ]]; then
@@ -214,7 +214,7 @@ jobs:
           cfg.write_text('\n'.join(lines) + '\n')
           PY
           make -C "$KERNEL_SRC" O="$KERNEL_OUT" LLVM=1 PATH="$KERNEL_CLANG:$PATH" olddefconfig >/dev/null
-          "$GITHUB_WORKSPACE/scripts/verify-kernel-config.sh" "$KERNEL_OUT/.config"
+          bash "$GITHUB_WORKSPACE/scripts/verify-kernel-config.sh" "$KERNEL_OUT/.config"
 
       - name: Build kernel and modules
         run: |
@@ -234,7 +234,7 @@ jobs:
             exit 1
           fi
           depmod -a -b "$KERNEL_OUT/modules-install" "$RELEASE"
-          "$GITHUB_WORKSPACE/scripts/generate-modules-load.sh" "$KERNEL_OUT/modules-install/lib/modules/$RELEASE"
+          bash "$GITHUB_WORKSPACE/scripts/generate-modules-load.sh" "$KERNEL_OUT/modules-install/lib/modules/$RELEASE"
 
       - name: Package signed kernel artifact
         run: |

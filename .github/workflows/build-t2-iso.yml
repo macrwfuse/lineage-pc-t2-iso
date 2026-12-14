@@ -155,7 +155,7 @@ jobs:
             --modules "$MODDIR" \
             --key "$GITHUB_WORKSPACE/out/release/pc-secureboot.der" \
             --work "$GITHUB_WORKSPACE/remaster-work"
-          sudo env PATH="$PATH" "$GITHUB_WORKSPACE/scripts/verify-remaster.sh" \
+          sudo env PATH="$PATH" bash "$GITHUB_WORKSPACE/scripts/verify-remaster.sh" \
             "$GITHUB_WORKSPACE/out/release/$ISO_FILE" "$KERNEL_RELEASE"
           sudo rm -rf "$GITHUB_WORKSPACE/remaster-work" "$GITHUB_WORKSPACE/remaster-probe"
           rm -f "$GITHUB_WORKSPACE/$ISO_FILE"
