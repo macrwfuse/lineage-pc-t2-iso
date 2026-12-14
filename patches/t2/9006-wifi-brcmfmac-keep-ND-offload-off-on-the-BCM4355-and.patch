@@ -28,6 +28,7 @@ index 92ec269f43b2..d054d33f3456 100644
  #include <net/addrconf.h>
  #include <net/ieee80211_radiotap.h>
  #include <net/ipv6.h>
++#include <brcm_hw_ids.h>
  #include <brcmu_utils.h>
  #include <brcmu_wifi.h>
  
