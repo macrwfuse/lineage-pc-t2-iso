@@ -166,22 +166,29 @@ jobs:
           if command -v scripts/kconfig/merge_config.sh >/dev/null 2>&1; then
             scripts/kconfig/merge_config.sh "$KERNEL_OUT/.config" "$GITHUB_WORKSPACE/configs/t2.fragment" >/dev/null
           else
-            python3 - "$KERNEL_OUT/.config" "$GITHUB_WORKSPACE/configs/t2.fragment" <<'PY'
+          python3 - "$KERNEL_OUT/.config" "$GITHUB_WORKSPACE/configs/t2.fragment" <<'PY'
+          import re
           import sys
           from pathlib import Path
           out = Path(sys.argv[1])
           lines = out.read_text().splitlines()
-          names = set()
+          pattern = re.compile(r'^#?\s*(CONFIG_[A-Z0-9_]+)(?:=|\s|$)')
+          existing = {}
           for i, line in enumerate(lines):
-              if line.startswith('CONFIG_') or line.startswith('# CONFIG_'):
-                  names.add(line.lstrip('# ').split('=', 1)[0].split(' ', 1)[0])
+              match = pattern.match(line)
+              if match:
+                  existing[match.group(1)] = i
           for line in Path(sys.argv[2]).read_text().splitlines():
               if not line or line.startswith('# CONFIG_'):
                   continue
-              name = line.split('=', 1)[0]
-              if name in names:
-                  lines = [line if x.startswith(name + '=') else x for x in lines]
+              match = pattern.match(line)
+              if not match:
+                  continue
+              name = match.group(1)
+              if name in existing:
+                  lines[existing[name]] = line
               else:
+                  existing[name] = len(lines)
                   lines.append(line)
           out.write_text('\n'.join(lines) + '\n')
           PY
