@@ -1,0 +1,236 @@
+name: build-t2-iso
+
+# Step 2 of the Apple T2 LineageOS-for-PCs remaster. Downloads a signed kernel
+# artifact from build-t2-kernel.yml, replaces only /lineage/kernel and modules
+# in a pinned official ISO, verifies the result and optionally publishes it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_run_id:
+        description: Successful build-t2-kernel run ID
+        type: string
+        required: true
+      variant:
+        description: Official ISO to remaster
+        type: choice
+        default: microg
+        options:
+          - microg
+          - gapps
+      publish:
+        description: Create a public GitHub release
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: t2-iso-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  KVER: "6.18.65"
+  KERNEL_ARTIFACT_NAME: t2-remaster-kernel
+
+jobs:
+  remaster:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install remaster tools
+        run: |
+          set -e
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+                     /etc/apt/sources.list.d/microsoft-prod.sources
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xorriso kmod mtools openssl \
+            autoconf automake libtool pkg-config \
+            liblz4-dev libselinux1-dev uuid-dev zlib1g-dev \
+            python3 curl jq zstd bzip2
+
+      - name: Build erofs-utils v1.9.4 with xattr support
+        run: |
+          set -e
+          src="$GITHUB_WORKSPACE/external/erofs-utils"
+          prefix="$GITHUB_WORKSPACE/erofs-utils-install"
+          mkdir -p "$src"
+          git init -q "$src"
+          git -C "$src" remote add origin https://github.com/erofs/erofs-utils.git
+          git -C "$src" fetch -q --depth 1 origin 20ca6747ae03043895a3120c1ea3c863a573213a
+          git -C "$src" checkout -q FETCH_HEAD
+          (cd "$src" && ./autogen.sh && ./configure --prefix="$prefix" --with-selinux && make -j4 && make install)
+          echo "$prefix/bin" >> "$GITHUB_PATH"
+          export PATH="$prefix/bin:$PATH"
+          fsck.erofs --version
+          mkfs.erofs --version
+
+      - name: Download and unpack the kernel artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KERNEL_RUN_ID: ${{ inputs.kernel_run_id }}
+        run: |
+          set -e
+          repo="$GITHUB_REPOSITORY"
+          run_id="$KERNEL_RUN_ID"
+          test -n "$run_id" && [[ "$run_id" =~ ^[0-9]+$ ]]
+          artifacts=$(mktemp)
+          gh api "repos/$repo/actions/runs/$run_id/artifacts?per_page=100" > "$artifacts"
+          artifact_id=$(jq -r --arg name "$KERNEL_ARTIFACT_NAME" \
+            '.artifacts[] | select(.name == $name and .expired == false) | .id' "$artifacts" | head -n1)
+          test -n "$artifact_id"
+          mkdir -p "$GITHUB_WORKSPACE/kernel-artifact" "$GITHUB_WORKSPACE/out/release"
+          gh api "repos/$repo/actions/artifacts/$artifact_id/zip" > "$GITHUB_WORKSPACE/kernel.zip"
+          unzip -q "$GITHUB_WORKSPACE/kernel.zip" -d "$GITHUB_WORKSPACE/kernel-artifact"
+          cd "$GITHUB_WORKSPACE/kernel-artifact"
+          cp bzImage.signed config kernel-release pc-secureboot.der SHA256SUMS.build kernel-metadata.json \
+            "$GITHUB_WORKSPACE/out/release/"
+          RELEASE=$(cat kernel-release)
+          echo "KERNEL_RELEASE=$RELEASE" >> "$GITHUB_ENV"
+          mkdir -p "$GITHUB_WORKSPACE/kernel-modules"
+          tar --zstd -xf modules-install.tar.zst -C "$GITHUB_WORKSPACE/kernel-modules"
+          MODDIR="$GITHUB_WORKSPACE/kernel-modules/modules-install/lib/modules/$RELEASE"
+          test -d "$MODDIR"
+          echo "MODDIR=$MODDIR" >> "$GITHUB_ENV"
+          python3 - "$GITHUB_WORKSPACE/out/release/kernel-metadata.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          meta = json.loads(Path(sys.argv[1]).read_text())
+          assert meta['project'] == 'lineage-pc-t2-iso'
+          assert meta['kernel_version'] == '6.18.65'
+          assert meta['patch_commit'] == 'c63d3c03c652410a104ceea97c12f925dcbabef7'
+          PY
+          (cd "$GITHUB_WORKSPACE/out/release" && sha256sum -c SHA256SUMS.build)
+
+      - name: Download and verify official ISO
+        run: |
+          set -e
+          case "$INPUTS_VARIANT" in
+            microg)
+              iso=lineage-pc-microg-20261213-1828.iso
+              sha=78f7d206abb83f8a112d09d79cb739ba72546712913d55139157e788178e4b7c
+              ;;
+            gapps)
+              iso=lineage-pc-gapps-20261213-1504.iso
+              sha=36f3868f465fa08e604fad4062795e855ca606e90e81715c2cd9cd8938fd4116
+              ;;
+            *)
+              echo "unknown ISO variant: $INPUTS_VARIANT" >&2
+              exit 1
+              ;;
+          esac
+          echo "ISO_FILE=$iso" >> "$GITHUB_ENV"
+          echo "BASE_ISO_SHA256=$sha" >> "$GITHUB_ENV"
+          curl -fL --retry 3 -o "$GITHUB_WORKSPACE/$iso" \
+            "https://downloads.sourceforge.net/project/capivaos/android-17/$iso"
+          printf '%s  %s\n' "$sha" "$iso" | sha256sum -c -
+        env:
+          INPUTS_VARIANT: ${{ inputs.variant }}
+
+      - name: Remaster the ISO with the T2 kernel
+        run: |
+          set -e
+          mkdir -p "$GITHUB_WORKSPACE/remaster-work" "$GITHUB_WORKSPACE/out/release"
+          mkdir -p "$GITHUB_WORKSPACE/remaster-probe"
+          xorriso -osirrox on -indev "$GITHUB_WORKSPACE/$ISO_FILE" \
+            -extract / "$GITHUB_WORKSPACE/remaster-probe"
+          {
+            file "$GITHUB_WORKSPACE/remaster-probe/lineage/system.img"
+            dump.erofs -s "$GITHUB_WORKSPACE/remaster-probe/lineage/system.img"
+            dump.erofs --ls --path=/system/vendor/lib/modules "$GITHUB_WORKSPACE/remaster-probe/lineage/system.img"
+          } 2>&1 | tee "$GITHUB_WORKSPACE/erofs-probe.log" || true
+          sudo env PATH="$PATH" python3 "$GITHUB_WORKSPACE/iso/remaster_iso_erofs.py" \
+            "$GITHUB_WORKSPACE/$ISO_FILE" \
+            "$GITHUB_WORKSPACE/out/release/$ISO_FILE" \
+            --kernel "$GITHUB_WORKSPACE/out/release/bzImage.signed" \
+            --modules "$MODDIR" \
+            --key "$GITHUB_WORKSPACE/out/release/pc-secureboot.der" \
+            --work "$GITHUB_WORKSPACE/remaster-work"
+          sudo env PATH="$PATH" "$GITHUB_WORKSPACE/scripts/verify-remaster.sh" \
+            "$GITHUB_WORKSPACE/out/release/$ISO_FILE" "$KERNEL_RELEASE"
+          sudo rm -rf "$GITHUB_WORKSPACE/remaster-work" "$GITHUB_WORKSPACE/remaster-probe"
+          rm -f "$GITHUB_WORKSPACE/$ISO_FILE"
+
+      - name: Split the remastered ISO
+        run: |
+          set -e
+          cd "$GITHUB_WORKSPACE/out/release"
+          new_sha=$(sha256sum "$ISO_FILE" | cut -d' ' -f1)
+          split -b 900m -d -a 2 "$ISO_FILE" "$ISO_FILE.part."
+          rebuilt_sha=$(cat "$ISO_FILE".part.* | sha256sum | cut -d' ' -f1)
+          [[ $new_sha == "$rebuilt_sha" ]] || { echo "split verification failed" >&2; exit 1; }
+          echo "REMASTERED_ISO_SHA256=$new_sha" >> "$GITHUB_ENV"
+          printf '%s  %s\n' "$new_sha" "$ISO_FILE" > SHA256SUMS.iso
+          sha256sum "$ISO_FILE".part.* > SHA256SUMS.parts
+          rm -f "$ISO_FILE"
+          tag="t2-iso-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+          cat > RELEASE_NOTES.md <<EOF
+          # Apple T2 LineageOS-for-PCs ISO (experimental)
+
+          Base ISO: \`$ISO_FILE\` (SHA-256 \`$BASE_ISO_SHA256\`)
+          Remastered ISO SHA-256: \`$new_sha\`
+          Kernel: Linux $KVER + T2Linux patches (vendored commit \`c63d3c03c652410a104ceea97c12f925dcbabef7\`)
+          Kernel release: \`$KERNEL_RELEASE\`
+
+          This is a kernel/module-only remaster of an official ISO. It is not a full Android rebuild.
+          Target machines are Intel T2 MacBook Pro 2019/2020 models, initially MacBookPro16,1/16,2/16,3.
+          Touch ID and Secure Enclave are not supported. Restricted Apple/Broadcom firmware is not bundled.
+          Wi-Fi, Bluetooth, audio, camera, suspend/resume and Touch Bar are hardware-validation dependent.
+          Apple Silicon is out of scope.
+
+          With Secure Boot enabled, enroll the kernel key \`ENROLL_THIS_KEY_TOO_kernel.der\` and the upstream
+          GRUB key \`ENROLL_THIS_KEY_IN_MOKMANAGER.der\`.
+
+          The ISO is split because GitHub limits a single release asset to 2 GiB. Reassemble:
+
+          \`\`\`bash
+          curl -fL -O "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$ISO_FILE.part.00"
+          # ... download every $ISO_FILE.part.* listed in SHA256SUMS.parts
+          cat "$ISO_FILE".part.* > "$ISO_FILE"
+          sha256sum -c SHA256SUMS.iso
+          \`\`\`
+
+          Build metadata: \`bzImage.signed\`, \`config\`, \`kernel-release\`, \`kernel-metadata.json\`, \`SHA256SUMS.build\`.
+          EOF
+
+      - name: Publish release
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          cd "$GITHUB_WORKSPACE/out/release"
+          gh release create "$RELEASE_TAG" --title "Apple T2 LineageOS PC ISO: $ISO_FILE" \
+            --notes-file RELEASE_NOTES.md
+          gh release upload "$RELEASE_TAG" \
+            "$ISO_FILE".part.* \
+            SHA256SUMS.iso SHA256SUMS.parts SHA256SUMS.build RELEASE_NOTES.md \
+            bzImage.signed config kernel-release kernel-metadata.json \
+            --clobber
+
+      - name: Upload validation artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: t2-iso-metadata
+          path: |
+            erofs-probe.log
+            out/release/SHA256SUMS.iso
+            out/release/SHA256SUMS.parts
+            out/release/SHA256SUMS.build
+            out/release/RELEASE_NOTES.md
+            out/release/bzImage.signed
+            out/release/config
+            out/release/kernel-release
+            out/release/kernel-metadata.json
+            out/release/pc-secureboot.der
+          if-no-files-found: error

@@ -1,0 +1,287 @@
+name: build-t2-kernel
+
+# Step 1 of the Apple T2 LineageOS-for-PCs remaster. Builds and signs only the
+# kernel and modules. Step 2 (build-t2-iso.yml) consumes the published artifact.
+
+on:
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: Kernel build jobs
+        type: string
+        default: "4"
+      publish_artifact:
+        description: Upload the signed kernel artifact
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: t2-kernel-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  KVER: "6.18.65"
+  LOCALVERSION: "-t2"
+  KERNEL_TARBALL: linux-6.18.65.tar.xz
+  KERNEL_URL: https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.18.65.tar.xz
+  DEVICE_TREE: ${{ github.workspace }}/device/pc/pc_x86_64
+  KERNEL_SRC: ${{ github.workspace }}/kernel/pc
+  KERNEL_OUT: ${{ github.workspace }}/out/kernel-pc
+  KERNEL_CLANG: ${{ github.workspace }}/clang-bin
+  KERNEL_ANDROID_BASE: ${{ github.workspace }}/kernel/configs/b/android-6.12/android-base.config
+  KERNEL_JOBS: ${{ inputs.jobs }}
+  KERNEL_WL: "0"
+  KERNEL_FACETIMEHD: "0"
+  KERNEL_VD55G0: "0"
+  LIBCLANG_PATH: /usr/lib/llvm-18/lib
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      PC_SECUREBOOT_KEYS: ${{ github.workspace }}/pc-keys
+      SB_PRIVATE_KEY: ${{ secrets.SB_PRIVATE_KEY }}
+      SB_CERT: ${{ secrets.SB_CERT }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install kernel toolchain
+        run: |
+          set -e
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+                     /etc/apt/sources.list.d/microsoft-prod.sources
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-18 lld-18 llvm-18 libclang-18-dev \
+            bc bison flex libelf-dev libssl-dev zlib1g-dev \
+            xz-utils zstd make git curl patch \
+            openssl sbsigntool python3 kmod cpio
+
+      - name: Build clang symlink farm for LLVM=1
+        run: |
+          set -e
+          mkdir -p "$KERNEL_CLANG"
+          link() {
+            local target=$1 source=$2
+            if command -v "$source" >/dev/null 2>&1; then
+              ln -sf "$(command -v "$source")" "$KERNEL_CLANG/$target"
+            fi
+          }
+          link clang clang-18
+          link clang++ clang++-18
+          link ld.lld ld.lld-18
+          link lld lld-18
+          link llvm-config llvm-config-18
+          for tool in ar nm objcopy objdump readelf readobj ranlib strip profdata cov \
+                      symbolizer addr2line; do
+            link "llvm-$tool" "llvm-$tool-18"
+          done
+
+      - name: Install Rust toolchain
+        run: |
+          set -e
+          rust_ok=1
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+            sh -s -- -y --profile minimal --default-toolchain 1.99.1 --component rust-src || rust_ok=0
+          if [[ $rust_ok == 1 ]]; then
+            . "$HOME/.cargo/env"
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+            cargo install --locked --version 0.71.1 bindgen-cli || rust_ok=0
+          fi
+          if [[ $rust_ok == 1 ]]; then
+            echo "CI_RUST_DISABLE=0" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Rust toolchain unavailable; building with CONFIG_RUST=n"
+            echo "CI_RUST_DISABLE=1" >> "$GITHUB_ENV"
+          fi
+
+      - name: Cache Linux tarball
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.KERNEL_TARBALL }}
+          key: linux-tarball-${{ env.KVER }}-t2-v1
+
+      - name: Download Linux ${{ env.KVER }}
+        run: |
+          set -e
+          if [[ ! -s "$KERNEL_TARBALL" ]]; then
+            curl -fL --retry 3 -o "$KERNEL_TARBALL" "$KERNEL_URL"
+          fi
+          ls -lh "$KERNEL_TARBALL"
+
+      - name: Clone pinned build inputs
+        run: |
+          set -e
+          clone_pin() {
+            local url=$1 ref=$2 dir=$3
+            mkdir -p "$dir"
+            git init -q "$dir"
+            git -C "$dir" remote add origin "$url"
+            git -C "$dir" fetch -q --depth 1 origin "$ref"
+            git -C "$dir" checkout -q FETCH_HEAD
+          }
+          clone_pin https://github.com/mateusseiboth/android_device_pc_x86_64.git \
+            93bc9e718d8625c26c0dc87c340db91f9550664e \
+            "$DEVICE_TREE"
+          clone_pin https://github.com/LineageOS/android_kernel_configs.git \
+            200b3987b78fc25015bf826b281f0c3851daf146 \
+            "$GITHUB_WORKSPACE/kernel/configs"
+
+      - name: Prepare kernel git tree
+        run: |
+          set -e
+          mkdir -p "$KERNEL_SRC"
+          tar -xJf "$GITHUB_WORKSPACE/$KERNEL_TARBALL" --strip-components=1 -C "$KERNEL_SRC"
+          git -C "$KERNEL_SRC" init -q
+          git -C "$KERNEL_SRC" config user.email ci@users.noreply.github.com
+          git -C "$KERNEL_SRC" config user.name ci
+          git -C "$KERNEL_SRC" add -A
+          git -C "$KERNEL_SRC" commit -qm "Linux $KVER"
+
+      - name: Apply T2 patches
+        env:
+          KERNEL_SRC: ${{ env.KERNEL_SRC }}
+        run: |
+          set -e
+          "$GITHUB_WORKSPACE/scripts/apply-t2-patches.sh"
+
+      - name: Prepare config and signing key
+        run: |
+          set -e
+          mkdir -p "$KERNEL_OUT"
+          cp "$GITHUB_WORKSPACE/configs/base-6.18.config" "$KERNEL_OUT/.config"
+          if [[ ${CI_RUST_DISABLE:-0} == 1 ]]; then
+            echo '# CONFIG_RUST is not set' >> "$GITHUB_WORKSPACE/configs/t2.fragment"
+          fi
+          if command -v scripts/kconfig/merge_config.sh >/dev/null 2>&1; then
+            scripts/kconfig/merge_config.sh "$KERNEL_OUT/.config" "$GITHUB_WORKSPACE/configs/t2.fragment" >/dev/null
+          else
+            python3 - "$KERNEL_OUT/.config" "$GITHUB_WORKSPACE/configs/t2.fragment" <<'PY'
+          import sys
+          from pathlib import Path
+          out = Path(sys.argv[1])
+          lines = out.read_text().splitlines()
+          names = set()
+          for i, line in enumerate(lines):
+              if line.startswith('CONFIG_') or line.startswith('# CONFIG_'):
+                  names.add(line.lstrip('# ').split('=', 1)[0].split(' ', 1)[0])
+          for line in Path(sys.argv[2]).read_text().splitlines():
+              if not line or line.startswith('# CONFIG_'):
+                  continue
+              name = line.split('=', 1)[0]
+              if name in names:
+                  lines = [line if x.startswith(name + '=') else x for x in lines]
+              else:
+                  lines.append(line)
+          out.write_text('\n'.join(lines) + '\n')
+          PY
+          fi
+          make -C "$KERNEL_SRC" O="$KERNEL_OUT" LLVM=1 PATH="$KERNEL_CLANG:$PATH" olddefconfig >/dev/null
+          "$GITHUB_WORKSPACE/scripts/verify-kernel-config.sh" "$KERNEL_OUT/.config"
+
+          install -d -m 700 "$PC_SECUREBOOT_KEYS"
+          if [[ -n ${SB_PRIVATE_KEY:-} && -n ${SB_CERT:-} ]]; then
+            printf '%s\n' "$SB_PRIVATE_KEY" > "$PC_SECUREBOOT_KEYS/pc-secureboot.key"
+            printf '%s\n' "$SB_CERT" > "$PC_SECUREBOOT_KEYS/pc-secureboot.crt"
+          else
+            echo "::warning::SB_PRIVATE_KEY/SB_CERT missing; generating a one-run Secure Boot key"
+            "$DEVICE_TREE/secureboot/make_keys.sh"
+          fi
+          cat "$PC_SECUREBOOT_KEYS/pc-secureboot.key" "$PC_SECUREBOOT_KEYS/pc-secureboot.crt" \
+            > "$PC_SECUREBOOT_KEYS/pc-secureboot.pem"
+          openssl x509 -in "$PC_SECUREBOOT_KEYS/pc-secureboot.crt" -outform DER \
+            -out "$PC_SECUREBOOT_KEYS/pc-secureboot.der"
+          chmod 600 "$PC_SECUREBOOT_KEYS/pc-secureboot.key" "$PC_SECUREBOOT_KEYS/pc-secureboot.pem"
+          chmod 644 "$PC_SECUREBOOT_KEYS/pc-secureboot.crt" "$PC_SECUREBOOT_KEYS/pc-secureboot.der"
+          python3 - "$KERNEL_OUT/.config" "$PC_SECUREBOOT_KEYS/pc-secureboot.pem" <<'PY'
+          import sys
+          from pathlib import Path
+          cfg = Path(sys.argv[1])
+          key = sys.argv[2]
+          lines = cfg.read_text().splitlines()
+          lines = [x for x in lines if not x.startswith('CONFIG_MODULE_SIG_KEY=')]
+          lines.append(f'CONFIG_MODULE_SIG_KEY="{key}"')
+          cfg.write_text('\n'.join(lines) + '\n')
+          PY
+          make -C "$KERNEL_SRC" O="$KERNEL_OUT" LLVM=1 PATH="$KERNEL_CLANG:$PATH" olddefconfig >/dev/null
+          "$GITHUB_WORKSPACE/scripts/verify-kernel-config.sh" "$KERNEL_OUT/.config"
+
+      - name: Build kernel and modules
+        run: |
+          set -e -o pipefail
+          make -C "$KERNEL_SRC" O="$KERNEL_OUT" LLVM=1 PATH="$KERNEL_CLANG:$PATH" \
+            -j"$KERNEL_JOBS" bzImage modules 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+          rm -rf "$KERNEL_OUT/modules-install"
+          make -C "$KERNEL_SRC" O="$KERNEL_OUT" LLVM=1 PATH="$KERNEL_CLANG:$PATH" \
+            INSTALL_MOD_PATH="$KERNEL_OUT/modules-install" INSTALL_MOD_STRIP=1 modules_install >/dev/null
+          make -C "$KERNEL_SRC" O="$KERNEL_OUT" LLVM=1 PATH="$KERNEL_CLANG:$PATH" -s kernelrelease \
+            > "$GITHUB_WORKSPACE/kernel-release"
+          RELEASE=$(cat "$GITHUB_WORKSPACE/kernel-release")
+          echo "KERNEL_RELEASE=$RELEASE" >> "$GITHUB_ENV"
+          test -d "$KERNEL_OUT/modules-install/lib/modules/$RELEASE"
+          if find "$KERNEL_OUT/modules-install" -name '*.ko.xz' -print -quit | grep -q .; then
+            echo "compressed modules found" >&2
+            exit 1
+          fi
+          depmod -a -b "$KERNEL_OUT/modules-install" "$RELEASE"
+          "$GITHUB_WORKSPACE/scripts/generate-modules-load.sh" "$KERNEL_OUT/modules-install/lib/modules/$RELEASE"
+
+      - name: Package signed kernel artifact
+        run: |
+          set -e
+          mkdir -p "$GITHUB_WORKSPACE/out/release"
+          sbsign --key "$PC_SECUREBOOT_KEYS/pc-secureboot.key" \
+                 --cert "$PC_SECUREBOOT_KEYS/pc-secureboot.crt" \
+                 --output "$GITHUB_WORKSPACE/out/release/bzImage.signed" \
+                 "$KERNEL_OUT/arch/x86/boot/bzImage"
+          sbverify --cert "$PC_SECUREBOOT_KEYS/pc-secureboot.crt" \
+                   "$GITHUB_WORKSPACE/out/release/bzImage.signed"
+          cp "$KERNEL_OUT/.config" "$GITHUB_WORKSPACE/out/release/config"
+          cp "$GITHUB_WORKSPACE/kernel-release" "$GITHUB_WORKSPACE/out/release/kernel-release"
+          cp "$PC_SECUREBOOT_KEYS/pc-secureboot.der" "$GITHUB_WORKSPACE/out/release/pc-secureboot.der"
+          (cd "$GITHUB_WORKSPACE/out/release" && sha256sum bzImage.signed config kernel-release > SHA256SUMS.build)
+          tar --zstd -cf "$GITHUB_WORKSPACE/out/release/modules-install.tar.zst" \
+            -C "$KERNEL_OUT" modules-install
+          PATCH_COMMIT=$(python3 -c 'import json,pathlib; print(json.loads(pathlib.Path("patches/t2/UPSTREAM.json").read_text())["commit"])')
+          cat > "$GITHUB_WORKSPACE/out/release/kernel-metadata.json" <<EOF
+          {
+            "project": "lineage-pc-t2-iso",
+            "kernel_version": "$KVER",
+            "kernel_release": "$KERNEL_RELEASE",
+            "patch_commit": "$PATCH_COMMIT"
+          }
+          EOF
+          (cd "$GITHUB_WORKSPACE/out/release" && sha256sum kernel-metadata.json >> SHA256SUMS.build)
+          ls -lh "$GITHUB_WORKSPACE/out/release"/*
+
+      - name: Upload kernel artifact
+        if: inputs.publish_artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: t2-remaster-kernel
+          path: |
+            out/release/bzImage.signed
+            out/release/config
+            out/release/kernel-release
+            out/release/pc-secureboot.der
+            out/release/SHA256SUMS.build
+            out/release/kernel-metadata.json
+            out/release/modules-install.tar.zst
+          if-no-files-found: error
+
+      - name: Upload build log
+        uses: actions/upload-artifact@v4
+        with:
+          name: t2-kernel-build-log
+          path: build.log
+          if-no-files-found: error

@@ -1,0 +1,14 @@
+{
+  "upstream": "https://github.com/t2linux/linux-t2-patches",
+  "branch": "6.18",
+  "commit": "c63d3c03c652410a104ceea97c12f925dcbabef7",
+  "kernel_version": "6.18.65",
+  "patches": [
+    "1001-Add-t2bce-driver-stack.patch",
+    "1002-Integrate-t2bce-driver-stack.patch",
+    "1003-Fix-for-6.18.patch",
+    "4003-HID-apple-ignore-the-trackpad-on-T2-Macs.patch",
+    "4004-HID-magicmouse-Add-support-for-trackpads-found-on-T2.patch",
+    "9006-wifi-brcmfmac-keep-ND-offload-off-on-the-BCM4355-and.patch"
+  ]
+}
