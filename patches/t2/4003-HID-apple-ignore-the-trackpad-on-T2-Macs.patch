@@ -25,16 +25,16 @@ index 4505e5839..cdc008c66 100644
  #define APPLE_HAS_FN		BIT(2)
  /* BIT(3) reserved, was: APPLE_HIDDEV */
  #define APPLE_ISO_TILDE_QUIRK	BIT(4)
-@@ -951,6 +951,9 @@ static int apple_probe(struct hid_device *hdev,
- 	    hdev->type != HID_TYPE_SPI_KEYBOARD)
- 		return -ENODEV;
- 
+@@ -934,6 +934,9 @@ static int apple_probe(struct hid_device *hdev,
+ 		const struct hid_device_id *id)
+ {
+ 	unsigned long quirks = id->driver_data;
 +	if (quirks & APPLE_IGNORE_MOUSE && hdev->type == HID_TYPE_USBMOUSE)
 +		return -ENODEV;
 +
- 	// key remapping will happen in xkeyboard-config so ignore
- 	// APPLE_ISO_TILDE_QUIRK
- 	if ((id->bus == BUS_SPI || id->bus == BUS_HOST) && fnmode == FKEYS_IGNORE)
+ 	struct apple_sc *asc;
+ 	int ret;
+ 
 @@ -1173,27 +1176,31 @@ static const struct hid_device_id apple_devices[] = {
  	{ HID_USB_DEVICE(USB_VENDOR_ID_APPLE, USB_DEVICE_ID_APPLE_WELLSPRING9_JIS),
  		.driver_data = APPLE_HAS_FN | APPLE_RDESC_JIS },

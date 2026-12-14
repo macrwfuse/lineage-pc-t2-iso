@@ -1,6 +1,6 @@
 d401947520720fb48dc4d196051e78dfb6ac05589846674d704bd36f5574e249  1001-Add-t2bce-driver-stack.patch
-1f56a312d54dc715a86a8878646c117d425b5099e335ad80bf3def8526f7e32b  1002-Integrate-t2bce-driver-stack.patch
+bcbd71e9aabcab6192e326684c9b263b792398290d99dbd2d7f6b7072d15c456  1002-Integrate-t2bce-driver-stack.patch
 a332642459b5d681835b51b0ae9e0047821fbfd5fc622c7ab85f5904527bebe3  1003-Fix-for-6.18.patch
-2cb673732b0b4ee42b4975976ddabb0004b17cc227428aa95b344d6402b0b3d9  4003-HID-apple-ignore-the-trackpad-on-T2-Macs.patch
+638f6b40f4154c1a5a43550ed115aa78cb6b9cd65335f0ea2d4be24b97f7aec7  4003-HID-apple-ignore-the-trackpad-on-T2-Macs.patch
 9149dbb65ff9e1c8a1b1c8ab97d90fd06b28b7b6dd3f4ad82a58fa810d74864d  4004-HID-magicmouse-Add-support-for-trackpads-found-on-T2.patch
-7ceb99e4586dd9da8c72afef400ed066c312cfa5908df09643899583647f2b83  9006-wifi-brcmfmac-keep-ND-offload-off-on-the-BCM4355-and.patch
+1079bf2e5f15a234e57b45c09581be450a10d9e2fea9dd4dd2cf50728f6fdb81  9006-wifi-brcmfmac-keep-ND-offload-off-on-the-BCM4355-and.patch

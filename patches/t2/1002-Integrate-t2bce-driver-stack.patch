@@ -16,10 +16,10 @@ index 075e775d3..029f66ace 100644
 @@ -50,4 +50,6 @@ source "drivers/staging/vme_user/Kconfig"
  
  source "drivers/staging/gpib/Kconfig"
- 
-+source "drivers/staging/t2bce/Kconfig"
-+
- endif # STAGING
+
+source "drivers/staging/t2bce/Kconfig"
+
+endif # STAGING
 diff --git a/drivers/staging/Makefile b/drivers/staging/Makefile
 index e681e4035..721cf36ff 100644
 --- a/drivers/staging/Makefile
@@ -28,6 +28,7 @@ index e681e4035..721cf36ff 100644
  obj-$(CONFIG_BCM2835_VCHIQ)	+= vc04_services/
  obj-$(CONFIG_XIL_AXIS_FIFO)	+= axis-fifo/
  obj-$(CONFIG_GPIB)	 	+= gpib/
++obj-$(CONFIG_T2BCE)		+= t2bce/
 +obj-$(CONFIG_T2BCE_CORE)		+= t2bce/
 -- 
 2.55.0
