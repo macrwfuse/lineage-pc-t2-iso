@@ -25,6 +25,6 @@ for module in t2bce_core.ko t2bce_dma.ko t2bce_vhci.ko t2bce_audio.ko hid-apple.
   [[ -n $found ]] || { echo "missing module: $module" >&2; exit 1; }
 done
 if [[ -n $EXPECTED ]]; then
-  [[ $(basename "$moddir") == "$EXPECTED" ]] || { echo "module dir $(basename "$moddir") != $EXPECTED" >&2; exit 1; }
+  grep -aqF -- "$EXPECTED" "$WORK/iso/lineage/kernel" || { echo "kernel does not contain release $EXPECTED" >&2; exit 1; }
 fi
 echo "remaster verified: $ISO"
